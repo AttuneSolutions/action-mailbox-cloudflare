@@ -1,0 +1,34 @@
+name = "action-mailbox-cloudflare"
+main = "src/index.js"
+compatibility_date = "2026-08-01"
+
+# INGRESS_URL is a plain var (not a secret) so the Deploy to Cloudflare button
+# surfaces it as an editable field. Set it to your Rails app's relay ingress:
+#   https://app.example.com/rails/action_mailbox/relay/inbound_emails
+[vars]
+INGRESS_URL = ""
+
+# "debug" | "info" | "error". Default "info": one line per relayed message plus
+# every retry and failure. "debug" adds a line when each message is received.
+LOG_LEVEL = "info"
+
+# Envelope to/from addresses are personal data, so they are omitted from logs by
+# default. Logs still carry the Message-ID, which is what correlates a Worker log
+# with an ActionMailbox::InboundEmail record. Set true when debugging.
+LOG_ADDRESSES = "false"
+
+# Workers Logs: queryable in the dashboard under the Worker's Logs tab, and
+# retained automatically for 3 days (Free) or 7 days (Paid) with no cleanup to
+# manage. head_sampling_rate stays at 1 because email volume is low and the one
+# log worth dropping is always the one explaining a bounce.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+# INGRESS_PASSWORD is deliberately NOT here. It is a secret:
+#   npx wrangler secret put INGRESS_PASSWORD
+# It must exactly match the Rails action_mailbox.ingress_password credential.
+
+# No email routing binding is needed in this file. The rule that binds an
+# address to this Worker is created in the Cloudflare dashboard (Email Routing
+# -> Routing rules -> Send to a Worker) or via the API.
