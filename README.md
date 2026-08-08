@@ -63,6 +63,8 @@ bin/rails db:migrate
 
 ## Local development
 
+Requires Node 22 or newer (a Wrangler 4 requirement).
+
 ```sh
 npm install
 cp .dev.vars.example .dev.vars   # then edit
