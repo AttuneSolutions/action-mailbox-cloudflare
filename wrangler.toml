@@ -2,6 +2,12 @@ name = "action-mailbox-cloudflare"
 main = "src/index.js"
 compatibility_date = "2026-08-01"
 
+# This Worker exports an email handler and no fetch handler, so a workers.dev
+# route would serve nothing but an error to whoever found it. Both default to
+# on when absent, so they are turned off explicitly.
+workers_dev = false
+preview_urls = false
+
 # INGRESS_URL is a plain var (not a secret) so the Deploy to Cloudflare button
 # surfaces it as an editable field. Set it to your Rails app's relay ingress:
 #   https://app.example.com/rails/action_mailbox/relay/inbound_emails
