@@ -1,14 +1,12 @@
-# Copy to .dev.vars for local `wrangler dev` only. .dev.vars is gitignored.
+# Copy to .dev.vars for local `wrangler dev`. .dev.vars is gitignored.
 #
-# Real deployments do NOT use this file:
-#   - INGRESS_URL   -> set as a var (wrangler.toml, or the dashboard / deploy button field)
-#   - INGRESS_PASSWORD -> set as a secret: npx wrangler secret put INGRESS_PASSWORD
+# Secrets only. The Deploy to Cloudflare button reads this file to decide which
+# secret fields to prompt for, so anything listed here is uploaded as a Worker
+# secret — and a secret shadows a var of the same name at runtime. Non-secret
+# settings belong in wrangler.toml under [vars], not here.
+#
+# INGRESS_URL, LOG_LEVEL and LOG_ADDRESSES all live in wrangler.toml [vars].
+# `wrangler dev` picks them up from there; to override one locally, add it to
+# your own .dev.vars (which is never read by the deploy button).
 
-INGRESS_URL=https://app.example.com/rails/action_mailbox/relay/inbound_emails
 INGRESS_PASSWORD=changeme-local-only
-
-# Optional. "debug" adds a line as each message is received; "error" logs only
-# failures. Envelope addresses are personal data and omitted unless opted in —
-# handy locally, think twice in production.
-LOG_LEVEL=debug
-LOG_ADDRESSES=true

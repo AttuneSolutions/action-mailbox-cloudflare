@@ -74,7 +74,7 @@ npm run check     # build and validate config without deploying
 npm run deploy
 ```
 
-`.dev.vars` is gitignored and local-only; real deployments use `wrangler secret put`. To exercise the full path, point `INGRESS_URL` at a staging app, or use the Rails conductor at `/rails/conductor/action_mailbox/inbound_emails`. Once the routing rule is live, [`swaks`](https://www.jetmore.org/john/code/swaks/) drives a real message end to end:
+`.dev.vars.example` carries only `INGRESS_PASSWORD` — the deploy button turns every key in it into a prompted secret, and a secret shadows a var of the same name, so non-secret settings stay in `wrangler.toml` under `[vars]`. `wrangler dev` reads those vars directly; override one locally by adding it to your `.dev.vars`, which is gitignored and never read by the deploy button. Real deployments use `wrangler secret put`. To exercise the full path, point `INGRESS_URL` at a staging app, or use the Rails conductor at `/rails/conductor/action_mailbox/inbound_emails`. Once the routing rule is live, [`swaks`](https://www.jetmore.org/john/code/swaks/) drives a real message end to end:
 
 ```sh
 swaks --to inbound@example.com --server <your-mx> --data - < message.eml
