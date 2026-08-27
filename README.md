@@ -10,7 +10,7 @@ Internet → Cloudflare MX → Email Worker → HTTPS POST → Rails relay ingre
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AttuneSolutions/action-mailbox-cloudflare)
 
-Cloudflare receives the mail on its own MX servers — its IP reputation, spam filtering, TLS and DDoS protection — and this Worker forwards the raw message to your app over HTTPS. No Postfix, no PTR management. The Worker is deliberately dumb: receive, relay raw, report success or failure. It never parses the message; routing and business logic stay in your Rails mailbox classes.
+Cloudflare receives the mail on its own MX servers — its IP reputation, spam filtering, TLS and DDoS protection — and this Worker forwards the raw message to your app over HTTPS. No Postfix, no PTR management. The Worker is deliberately dumb: receive, relay raw, report success or failure. Its only edit is stamping the envelope recipient into an `X-Original-To` header (see [Envelope recipient](#envelope-recipient)); routing and business logic stay in your Rails mailbox classes.
 
 ---
 
@@ -129,9 +129,34 @@ Envelope addresses are personal data, so they're off by default and logs carry o
 
 **Beyond 7 days:** ship the `workers_trace_events` dataset to a destination you own with [Workers Logpush](https://developers.cloudflare.com/workers/observability/logs/logpush/) and set the lifecycle policy there. Not enabled here: it needs the Workers Paid plan, and `logpush = true` alone isn't sufficient — the Logpush job is account-level and must be created against your own destination.
 
+## Envelope recipient
+
+The relay ingress reads only the request body, so an HTTP header cannot tell Rails which address the mail was accepted for. A bcc'd, alias-expanded or list-expanded message carries that address nowhere in the message either — `To` and `Cc` name somebody else entirely. Without it, Rails cannot route the message and will silently discard it.
+
+So the Worker stamps it into the message itself, as the first header:
+
+```
+X-Original-To: inbox-token@inbox.example.com
+```
+
+Route on that header in `ApplicationMailbox`:
+
+```ruby
+routing ->(inbound_email) {
+  Inbox.exists?(address: inbound_email.mail["X-Original-To"]&.value)
+} => :inbox
+```
+
+Two properties matter for security:
+
+- **Any sender-supplied `X-Original-To` or `Delivered-To` is stripped first**, including folded continuation lines. Both are trivially forgeable by the sender, and an app that routes on them would otherwise deliver mail into an inbox the sender merely named — across tenant boundaries, in a multi-tenant app.
+- **The stamped value is the envelope recipient**, the address the receiving MX actually accepted the message for, sanitised to printable US-ASCII so it cannot inject headers of its own.
+
+Everything from the blank line onwards is copied byte for byte; the body is never parsed or re-encoded.
+
 ## Non-goals
 
-- No message parsing — the raw message is relayed verbatim and re-parsed by Rails.
+- No message parsing — the message is relayed as received, apart from the `X-Original-To` stamp, and re-parsed by Rails.
 - No fan-out and no multi-destination routing table. Route in your mailbox classes, where the business logic lives.
 
 Zero runtime dependencies; `wrangler` and `vitest` are devDependencies only.

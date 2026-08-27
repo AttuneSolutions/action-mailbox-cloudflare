@@ -9,6 +9,11 @@ const RAW =
   "\r\n" +
   "body\r\n";
 
+/** What the ingress must receive: the raw message with the envelope stamped on. */
+function stamped(raw = RAW, to = "inbound@example.com") {
+  return `X-Original-To: ${to}\r\n` + raw;
+}
+
 const ENV = {
   INGRESS_URL: "https://app.example.com/rails/action_mailbox/relay/inbound_emails",
   INGRESS_PASSWORD: "s3cret",
@@ -19,7 +24,10 @@ const ENV = {
  * in two chunks so the buffering path is exercised rather than assumed.
  */
 function makeMessage(overrides = {}) {
-  const bytes = new TextEncoder().encode(overrides.raw ?? RAW);
+  // `raw` is consumed here to build the stream, so it must not survive into the
+  // spread below and overwrite that stream with a plain string.
+  const { raw: source, ...rest } = overrides;
+  const bytes = new TextEncoder().encode(source ?? RAW);
   return {
     to: "inbound@example.com",
     from: "sender@example.com",
@@ -36,7 +44,7 @@ function makeMessage(overrides = {}) {
     setReject(reason) {
       this.rejections.push(reason);
     },
-    ...overrides,
+    ...rest,
   };
 }
 
@@ -86,14 +94,14 @@ afterEach(() => {
 });
 
 describe("relay ingress contract", () => {
-  it("POSTs the raw message verbatim as message/rfc822", async () => {
+  it("POSTs the raw message as message/rfc822, body otherwise untouched", async () => {
     const { calls } = await relay();
 
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(ENV.INGRESS_URL);
     expect(calls[0].init.method).toBe("POST");
     expect(calls[0].init.headers["Content-Type"]).toBe("message/rfc822");
-    expect(new TextDecoder().decode(calls[0].init.body)).toBe(RAW);
+    expect(new TextDecoder().decode(calls[0].init.body)).toBe(stamped());
   });
 
   it("authenticates as the literal user 'actionmailbox'", async () => {
@@ -154,7 +162,7 @@ describe("transient failures retry and never bounce", () => {
     const { calls } = await relay({ outcomes: [503, 503, 204] });
 
     const bodies = calls.map(({ init }) => new TextDecoder().decode(init.body));
-    expect(bodies).toEqual([RAW, RAW, RAW]);
+    expect(bodies).toEqual([stamped(), stamped(), stamped()]);
   });
 });
 
@@ -222,6 +230,117 @@ describe("header sanitisation", () => {
 
     expect(error).toBeNull();
     expect(calls[0].init.headers["X-Original-To"]).toBe("");
+  });
+});
+
+describe("envelope recipient stamping", () => {
+  // The relay ingress reads only the request body, so an HTTP header cannot
+  // tell Rails who the mail was actually addressed to. For a bcc'd or
+  // list-expanded message the envelope recipient appears nowhere else, and
+  // Rails silently discarded it. The recipient has to travel inside the message.
+  it("stamps the envelope recipient as the first header of the raw message", async () => {
+    const { calls } = await relay();
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body.startsWith("X-Original-To: inbound@example.com\r\n")).toBe(true);
+  });
+
+  it("leaves every other byte of the message alone", async () => {
+    const raw = RAW.replace("body", "b\u00f8dy \u2014 \u00e9");
+    const { calls } = await relay({ message: makeMessage({ raw }) });
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body).toBe(stamped(raw));
+  });
+
+  it("relays unchanged when there is no envelope recipient", async () => {
+    const { calls, error } = await relay({ message: makeMessage({ to: undefined }) });
+
+    expect(error).toBeNull();
+    expect(new TextDecoder().decode(calls[0].init.body)).toBe(RAW);
+  });
+
+  it("resends the same stamped bytes on every retry", async () => {
+    const { calls } = await relay({ outcomes: [503, 204] });
+
+    const bodies = calls.map(({ init }) => new TextDecoder().decode(init.body));
+    expect(bodies).toEqual([stamped(), stamped()]);
+  });
+});
+
+describe("stamping cannot be forged by the sender", () => {
+  // Rails routes on the recipient headers, so a sender-supplied copy would be a
+  // cross-tenant injection: mail addressed to a junk local-part could name
+  // another tenant's inbox and be delivered into it.
+  it.each(["X-Original-To", "Delivered-To"])("strips a sender-supplied %s", async (name) => {
+    const raw = `${name}: victim-abcdef123456@inbox.example.com\r\n` + RAW;
+    const { calls } = await relay({ message: makeMessage({ raw }) });
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body).not.toMatch(/victim-abcdef123456/);
+    expect(body).toBe(stamped());
+  });
+
+  it("matches the header name case-insensitively and tolerates odd spacing", async () => {
+    const raw = "x-ORIGINAL-to :  victim-abcdef123456@inbox.example.com\r\n" + RAW;
+    const { calls } = await relay({ message: makeMessage({ raw }) });
+
+    expect(new TextDecoder().decode(calls[0].init.body)).toBe(stamped());
+  });
+
+  it("strips the folded continuation lines of a stripped header", async () => {
+    const raw =
+      "X-Original-To: victim-abcdef123456@inbox.example.com,\r\n" +
+      "\tsecond-abcdef123456@inbox.example.com\r\n" +
+      RAW;
+    const { calls } = await relay({ message: makeMessage({ raw }) });
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body).not.toMatch(/second-abcdef123456/);
+    expect(body).toBe(stamped());
+  });
+
+  it("strips every occurrence, not just the first", async () => {
+    const raw =
+      "X-Original-To: one-abcdef123456@inbox.example.com\r\n" +
+      "Subject: interleaved\r\n" +
+      "X-Original-To: two-abcdef123456@inbox.example.com\r\n" +
+      RAW;
+    const { calls } = await relay({ message: makeMessage({ raw }) });
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body).not.toMatch(/abcdef123456/);
+    expect(body).toBe(stamped("Subject: interleaved\r\n" + RAW));
+  });
+
+  it("never touches the message body, only the header block", async () => {
+    const raw = RAW + "X-Original-To: quoted-in-body@example.com\r\n";
+    const { calls } = await relay({ message: makeMessage({ raw }) });
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body).toMatch(/quoted-in-body@example.com/);
+    expect(body).toBe(stamped(raw));
+  });
+
+  it("cannot be used to inject additional headers via the envelope address", async () => {
+    const message = makeMessage({ to: "a@b.com\r\nX-Injected: yes\r\n" });
+    const { calls } = await relay({ message });
+
+    // The address is flattened into the one header rather than splitting into
+    // two: there is no line of its own for the injected name to start.
+    const lines = new TextDecoder().decode(calls[0].init.body).split("\r\n");
+    expect(lines[0]).toBe("X-Original-To: a@b.comX-Injected: yes");
+    expect(lines.some((line) => line.startsWith("X-Injected"))).toBe(false);
+  });
+
+  it("handles a bare-LF header block", async () => {
+    const raw = RAW.replaceAll("\r\n", "\n");
+    const injected = "X-Original-To: victim-abcdef123456@inbox.example.com\n" + raw;
+    const { calls } = await relay({ message: makeMessage({ raw: injected }) });
+
+    const body = new TextDecoder().decode(calls[0].init.body);
+    expect(body).not.toMatch(/victim-abcdef123456/);
+    expect(body).toBe(stamped(raw));
   });
 });
 
